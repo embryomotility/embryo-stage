@@ -36,16 +36,11 @@ import torch
 from torch.utils.data import Dataset, DataLoader, WeightedRandomSampler
 import torchvision.transforms.functional as TF
  
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
- 
-CLASS_NAMES = {0: "pre-fold", 1: "1.5-fold", 2: "post-fold"}
-N_CLASSES   = 3
- 
-IMAGENET_MEAN = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
-IMAGENET_STD  = torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1)
- 
+from embryostage import CLASS_NAMES,N_CLASSES,IMAGENET_MEAN,IMAGENET_STD
+
+_IMAGENET_MEAN = torch.tensor(IMAGENET_MEAN).view(3, 1, 1)
+_IMAGENET_STD  = torch.tensor(IMAGENET_STD).view(3, 1, 1)
+
  
 # ---------------------------------------------------------------------------
 # Helpers
@@ -53,8 +48,7 @@ IMAGENET_STD  = torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1)
  
 def _normalize_imagenet(frame: torch.Tensor) -> torch.Tensor:
     """Normalize a [3, H, W] float32 tensor in [0,1] to ImageNet stats."""
-    return (frame - IMAGENET_MEAN) / IMAGENET_STD
- 
+    return (frame - _IMAGENET_MEAN) / _IMAGENET_STD 
  
 def _augment_frame(frame: torch.Tensor) -> torch.Tensor:
     """

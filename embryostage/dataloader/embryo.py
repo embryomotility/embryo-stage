@@ -40,21 +40,18 @@ import torch
 from torch.utils.data import Dataset, DataLoader
 import torchvision.transforms.functional as TF
 
+from embryostage import IMAGENET_MEAN,IMAGENET_STD
+
+_IMAGENET_MEAN = torch.tensor(IMAGENET_MEAN).view(3, 1, 1)
+_IMAGENET_STD  = torch.tensor(IMAGENET_STD).view(3, 1, 1)
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-IMAGENET_MEAN = [0.485, 0.456, 0.406]
-IMAGENET_STD  = [0.229, 0.224, 0.225]
-
-
 def _normalize_imagenet(tensor: torch.Tensor) -> torch.Tensor:
     """Normalize a [3, H, W] float32 tensor in [0, 1] to ImageNet stats."""
-    mean = torch.tensor(IMAGENET_MEAN, dtype=torch.float32).view(3, 1, 1)
-    std  = torch.tensor(IMAGENET_STD,  dtype=torch.float32).view(3, 1, 1)
-    return (tensor - mean) / std
-
+    return (frame - _IMAGENET_MEAN) / _IMAGENET_STD 
 
 def _apply_augmentation(frames: torch.Tensor) -> torch.Tensor:
     """

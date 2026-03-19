@@ -19,12 +19,11 @@ import pytest
 import torch
 from torch.utils.data import DataLoader
 
+from embryostage import CLASS_NAMES,N_CLASSES
 from embryostage.dataloader.frame import (
     FrameDataset,
     make_frame_dataloaders,
     _assign_class,
-    CLASS_NAMES,
-    N_CLASSES,
 )
 
 # ---------------------------------------------------------------------------
