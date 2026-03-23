@@ -28,7 +28,6 @@ Dependencies:
 """
 
 import argparse
-import csv
 from pathlib import Path
 
 import torch
@@ -39,6 +38,7 @@ from embryostage import N_CLASSES
 from embryostage.dataloader.frame import make_frame_dataloaders
 from embryostage.models.classifier.resnet import ResNet18Classifier, make_optimizer
 from embryostage.config_loader import load_config, parse_overrides
+from embryostage.utils.training import EarlyStopping, MetricsLogger
 
 # ---------------------------------------------------------------------------
 # Metrics
@@ -146,75 +146,6 @@ def validate(
 
 
 # ---------------------------------------------------------------------------
-# Early stopping
-# ---------------------------------------------------------------------------
-
-class EarlyStopping:
-    """Stop training when val loss stops improving."""
-
-    def __init__(self, patience: int, checkpoint_path: Path):
-        self.patience         = patience
-        self.checkpoint_path  = checkpoint_path
-        self.best_val_loss    = float("inf")
-        self.epochs_no_improve = 0
-
-    def step(self, val_loss: float, model: ResNet18Classifier) -> bool:
-        """
-        Check for improvement. Save model if improved.
-
-        Returns:
-            True if training should stop, False otherwise.
-        """
-        if val_loss < self.best_val_loss:
-            self.best_val_loss     = val_loss
-            self.epochs_no_improve = 0
-            torch.save(model.state_dict(), self.checkpoint_path)
-            return False
-        else:
-            self.epochs_no_improve += 1
-            return self.epochs_no_improve >= self.patience
-
-
-# ---------------------------------------------------------------------------
-# CSV logger
-# ---------------------------------------------------------------------------
-
-class MetricsLogger:
-    """Append per-epoch metrics to a CSV file."""
-
-    COLUMNS = [
-        "epoch", "train_loss", "val_loss",
-        "val_acc",
-        "val_acc_prefold", "val_acc_fold", "val_acc_postfold",
-    ]
-
-    def __init__(self, path: Path):
-        self.path = path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w", newline="") as f:
-            csv.writer(f).writerow(self.COLUMNS)
-
-    def log(
-        self,
-        epoch:      int,
-        train_loss: float,
-        val_loss:   float,
-        metrics:    dict,
-    ):
-        row = [
-            epoch,
-            f"{train_loss:.6f}",
-            f"{val_loss:.6f}",
-            f"{metrics['acc']:.4f}",
-            f"{metrics['acc_0']:.4f}",
-            f"{metrics['acc_1']:.4f}",
-            f"{metrics['acc_2']:.4f}",
-        ]
-        with open(self.path, "a", newline="") as f:
-            csv.writer(f).writerow(row)
-
-
-# ---------------------------------------------------------------------------
 # Single-stage training run
 # ---------------------------------------------------------------------------
 
@@ -258,14 +189,25 @@ def run_stage(
     log_path        = log_dir        / f"resnet18_stage{stage}_metrics.csv"
 
     stopper = EarlyStopping(patience=patience, checkpoint_path=checkpoint_path)
-    logger  = MetricsLogger(log_path)
+    logger  = MetricsLogger(log_path, columns=[
+        "epoch", "train_loss", "val_loss",
+        "val_acc", "val_acc_prefold", "val_acc_fold", "val_acc_postfold",
+    ])
 
     for epoch in range(1, max_epochs + 1):
         train_loss          = train_one_epoch(
             model, train_loader, optimizer, criterion, device, steps_per_epoch
         )
         val_loss, metrics   = validate(model, val_loader, criterion, device)
-        logger.log(epoch, train_loss, val_loss, metrics)
+        logger.log({
+            "epoch":           epoch,
+            "train_loss":      f"{train_loss:.6f}",
+            "val_loss":        f"{val_loss:.6f}",
+            "val_acc":         f"{metrics['acc']:.4f}",
+            "val_acc_prefold": f"{metrics['acc_0']:.4f}",
+            "val_acc_fold":    f"{metrics['acc_1']:.4f}",
+            "val_acc_postfold":f"{metrics['acc_2']:.4f}",
+        })
 
         print(
             f"Epoch {epoch:03d} | "

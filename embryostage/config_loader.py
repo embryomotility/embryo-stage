@@ -56,7 +56,27 @@ _SCHEMA: dict[str, type] = {
     # umap
     "samples_per_class": int,
     "class_colors":      str,
+    # umap
+    "samples_per_class": int,
+    "class_colors":      str,
+    # labeler keymap
+    "key_prev_burst":    str,
+    "key_next_burst":    str,
+    "key_set_fold":      str,
+    "key_next_embryo":   str,
+    "key_skip_embryo":   str,
+    "key_prev_embryo":   str,
+    "key_quit":          str,
 
+    # lstm
+    "hidden_size":  int,
+    "num_layers":   int,
+    "dropout":      float,
+    "lstm_lr":      float,
+    "weight_decay": float,
+    "max_epochs":    int,
+    "lstm_patience": int,
+    "use_probs":     lambda x: x.lower() in ('true', '1', 'yes'),
 }
  
  

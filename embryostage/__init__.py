@@ -7,6 +7,7 @@ saved checkpoints and requires retraining from scratch.
 
 CLASS_NAMES    = {0: "pre-fold", 1: "1.5-fold", 2: "post-fold"}
 N_CLASSES      = 3
+PROB_DIM       = 3   # softmax probability vector dimension
 
 IMAGENET_MEAN  = [0.485, 0.456, 0.406]
 IMAGENET_STD   = [0.229, 0.224, 0.225]
