@@ -77,7 +77,15 @@ _SCHEMA: dict[str, type] = {
     "max_epochs":    int,
     "lstm_patience": int,
     "use_probs":     lambda x: x.lower() in ('true', '1', 'yes'),
-}
+    
+    # resnet1d
+    "stem_channels": int,
+    "kernel_sizes":  str,   # parse as comma-separated ints at point of use
+    "resnet1d_lr":   float,
+    "lr_patience":   int,
+    "lr_factor":     float,
+
+    }
  
  
 # ---------------------------------------------------------------------------

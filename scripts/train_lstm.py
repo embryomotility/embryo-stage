@@ -25,6 +25,7 @@ from embryostage import PROB_DIM
 from embryostage.config_loader import load_config, parse_overrides
 from embryostage.dataloader.lstm import make_lstm_dataloaders
 from embryostage.models.lstm.model import FoldLSTM, make_lstm_optimizer, predict_t_fold
+from embryostage.models.resnet1d.model import FoldResNet1d, make_resnet1d_optimizer
 from embryostage.models.lstm.loss import fold_loss, fold_mse_loss
 from embryostage.utils.training import EarlyStopping, MetricsLogger
 
@@ -149,7 +150,7 @@ def validate(
 # Main
 # ---------------------------------------------------------------------------
 
-def train(cfg: dict, loss_name: str = "mse"):
+def train(cfg: dict, loss_name: str = "mse", model_name: str = "resnet1d"):
     # Device
     device_str = cfg["device"]
     device     = torch.device(
@@ -164,7 +165,8 @@ def train(cfg: dict, loss_name: str = "mse"):
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
     log_dir.mkdir(parents=True, exist_ok=True)
 
-    # Data
+    # Data — resnet1d always uses 512-dim features, not probs
+    use_probs = cfg["use_probs"] if model_name == "lstm" else False
     train_loader, val_loader = make_lstm_dataloaders(
         data_dir    = cfg["data_dir"],
         labels_csv  = cfg["labels_csv"],
@@ -172,30 +174,49 @@ def train(cfg: dict, loss_name: str = "mse"):
         batch_size  = cfg["batch_size"],
         num_workers = cfg["num_workers"],
         seed        = cfg["seed"],
-        use_probs   = cfg["use_probs"],
+        use_probs   = use_probs,
     )
     print(f"Train embryos: {len(train_loader.dataset)} | "
           f"Val embryos: {len(val_loader.dataset)}")
 
     # Model
-    model = FoldLSTM(
-        input_dim   = PROB_DIM if cfg["use_probs"] else FEATURE_DIM,
-        hidden_size = cfg["hidden_size"],
-        num_layers  = cfg["num_layers"],
-        dropout     = cfg["dropout"],
-    ).to(device)
+    if model_name == "resnet1d":
+        kernel_sizes = [int(k) for k in cfg["kernel_sizes"].split(",")]
+        model = FoldResNet1d(
+            input_dim     = FEATURE_DIM,
+            stem_channels = cfg["stem_channels"],
+            kernel_sizes  = kernel_sizes,
+            dropout       = cfg["dropout"],
+        ).to(device)
+        optimizer = make_resnet1d_optimizer(
+            model,
+            lr           = cfg["resnet1d_lr"],
+            weight_decay = cfg["weight_decay"],
+        )
+        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+            optimizer,
+            mode     = 'min',
+            patience = cfg['lr_patience'],
+            factor   = cfg['lr_factor'],
+        )
+    else:
+        model = FoldLSTM(
+            input_dim   = PROB_DIM if use_probs else FEATURE_DIM,
+            hidden_size = cfg["hidden_size"],
+            num_layers  = cfg["num_layers"],
+            dropout     = cfg["dropout"],
+        ).to(device)
+        optimizer = make_lstm_optimizer(
+            model,
+            lr           = cfg["lstm_lr"],
+            weight_decay = cfg["weight_decay"],
+        )
 
     total_params = sum(p.numel() for p in model.parameters())
     print(f"Model parameters: {total_params:,}")
 
-    optimizer = make_lstm_optimizer(
-        model,
-        lr           = cfg["lstm_lr"],
-        weight_decay = cfg["weight_decay"],
-    )
-
-    checkpoint_path = checkpoint_dir / "lstm_best.pth"
-    log_path        = log_dir        / "lstm_metrics.csv"
+    checkpoint_path = checkpoint_dir / f"{model_name}_best.pth"
+    log_path        = log_dir        / f"{model_name}_metrics.csv"
 
     stopper = EarlyStopping(
         patience        = cfg["lstm_patience"],
@@ -213,7 +234,7 @@ def train(cfg: dict, loss_name: str = "mse"):
         loss_fn = lambda pred, conf, true: fold_mse_loss(pred, true)
 
     print(f"\n{'='*60}")
-    print(f"Training FoldLSTM  [loss={loss_name}]")
+    print(f"Training {model_name}  [loss={loss_name}]")
     print(f"{'='*60}")
 
     for epoch in range(1, cfg["max_epochs"] + 1):
@@ -230,6 +251,7 @@ def train(cfg: dict, loss_name: str = "mse"):
             "mean_confidence":     f"{metrics['mean_confidence']:.3f}",
         })
 
+        current_lr = optimizer.param_groups[0]['lr']
         print(
             f"Epoch {epoch:03d} [{loss_name}] | "
             f"train {train_loss:.4f} | "
@@ -237,8 +259,12 @@ def train(cfg: dict, loss_name: str = "mse"):
             f"med_err {metrics['median_error_bursts']:.1f} bursts "
             f"({metrics['median_error_bursts'] * MINUTES_PER_BURST:.0f} min) | "
             f"within_2 {metrics['pct_within_2_bursts']:.1f}% | "
-            f"conf {metrics['mean_confidence']:.3f}"
+            f"conf {metrics['mean_confidence']:.3f} | "
+            f"lr {current_lr:.2e}"
         )
+
+        if model_name == "resnet1d":
+            scheduler.step(val_loss)
 
         if stopper.step(val_loss, model):
             print(f"Early stopping at epoch {epoch} "
@@ -265,9 +291,12 @@ if __name__ == "__main__":
     parser.add_argument("--loss", type=str, default="mse",
                         choices=["mse", "gaussian"],
                         help="Loss function: mse (default) or gaussian NLL")
+    parser.add_argument("--model", type=str, default="resnet1d",
+                        choices=["lstm", "resnet1d"],
+                        help="Model architecture: resnet1d (default) or lstm")
     args, unknown = parser.parse_known_args()
 
     overrides = parse_overrides(unknown)
     cfg       = load_config(args.config, overrides=overrides)
 
-    train(cfg, loss_name=args.loss)
+    train(cfg, loss_name=args.loss, model_name=args.model)

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name        = "embryostage"
-version     = "0.0.1"
+version     = "0.1.0"
 description = "Automated developmental stage detection for C. elegans embryos"
 readme      = "README.md"
 license     = { file = "LICENSE" }
@@ -18,7 +18,13 @@ dependencies = [
     "Pillow>=10.0",
 ]
 
+[project.urls]
+Repository = "https://github.com/cabrittin/embryostage"
+
 [project.optional-dependencies]
+io = [
+    "ndtiff>=3.0",
+]
 diagnostics = [
     "umap-learn>=0.5",
     "matplotlib>=3.7",
