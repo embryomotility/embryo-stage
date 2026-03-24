@@ -101,6 +101,9 @@ class EmbryoStageClassifier:
         resnet1d_checkpoint: Path to FoldResNet1d checkpoint (.pth).
         flag_margin:         Flag predictions within this many bursts of either
                              sequence boundary (default 5).
+        roi_size:            Expected spatial size (H=W) of input bursts.
+                             Inputs with different spatial dims are resized
+                             automatically (default 128).
         device:              "auto" resolves to cuda if available, else cpu.
     """
 
@@ -109,6 +112,7 @@ class EmbryoStageClassifier:
         resnet_checkpoint:   str | Path,
         resnet1d_checkpoint: str | Path,
         flag_margin:         int = 5,
+        roi_size:            int = 128,
         device:              str = "auto",
     ):
         from embryostage import (
@@ -124,6 +128,7 @@ class EmbryoStageClassifier:
             self.device = torch.device(device)
 
         self.flag_margin = flag_margin
+        self.roi_size    = roi_size
 
         # ResNet18 — feature extractor
         self.resnet = ResNet18Classifier(n_classes=N_CLASSES, pretrained=False)
@@ -165,6 +170,32 @@ class EmbryoStageClassifier:
         from embryostage import FEATURE_DIM
 
         n_bursts = bursts.shape[0]
+
+        # ---- Resize bursts if spatial dims don't match roi_size ------------
+        H, W = bursts.shape[2], bursts.shape[3]
+        if H != self.roi_size or W != self.roi_size:
+            import torch.nn.functional as F
+            bursts_t = torch.from_numpy(bursts).float()       # [n_bursts, T, H, W]
+            bursts_t = bursts_t.unsqueeze(2)                  # [n_bursts, T, 1, H, W]
+            B, T, C, H, W = bursts_t.shape
+            bursts_t = bursts_t.view(B * T, C, H, W)
+            bursts_t = F.interpolate(
+                bursts_t,
+                size=(self.roi_size, self.roi_size),
+                mode='bilinear',
+                align_corners=False,
+            )
+            bursts_t = bursts_t.view(B, T, 1, self.roi_size, self.roi_size)
+            bursts = bursts_t.squeeze(2).numpy().astype(np.uint8)
+
+        # ---- Resize mask if needed -----------------------------------------
+        if mask.shape[0] != self.roi_size or mask.shape[1] != self.roi_size:
+            import cv2
+            mask = cv2.resize(
+                mask,
+                (self.roi_size, self.roi_size),
+                interpolation=cv2.INTER_NEAREST,
+            )
 
         # ---- Feature extraction (per burst) --------------------------------
         features = np.zeros((n_bursts, FEATURE_DIM), dtype=np.float32)
@@ -279,5 +310,16 @@ if __name__ == "__main__":
         assert 0.0 <= res["confidence"] <= 1.0, "confidence out of [0,1]"
         print(f"  embryo {idx}: t_fold_burst={res['t_fold_burst']}  "
               f"conf={res['confidence']:.3f}  flagged={res['flagged_for_qc']}")
+
+    # Resize path: 256×256 input should be automatically downsampled to 128×128
+    print("\nTesting resize path (256×256 → 128×128)...")
+    bursts_256  = [rng.integers(0, 255, (10, 5, 256, 256), dtype=np.uint8) for _ in range(2)]
+    masks_256   = [np.ones((256, 256), dtype=np.uint8) for _ in range(2)]
+    results_256 = clf.predict_batch(bursts_256, masks_256)
+    for idx, res in results_256.items():
+        assert set(res.keys()) == expected_keys
+        assert 0 <= res["t_fold_burst"] < res["n_bursts"]
+        print(f"  embryo {idx}: t_fold_burst={res['t_fold_burst']}  "
+              f"conf={res['confidence']:.3f}  (256×256 input resized OK)")
 
     print("\nSmoke test passed.")
