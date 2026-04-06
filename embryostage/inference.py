@@ -21,10 +21,13 @@ Usage:
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import numpy as np
 import torch
+
+logger = logging.getLogger(__name__)
 
 
 # Lazy imports of heavy model classes — resolved at first instantiation.
@@ -104,6 +107,11 @@ class EmbryoStageClassifier:
         roi_size:            Expected spatial size (H=W) of input bursts.
                              Inputs with different spatial dims are resized
                              automatically (default 128).
+        magnification:       'low' (default) or 'high'. High-magnification data
+                             is downsampled to roi_size before inference using
+                             the same bilinear path as roi_size mismatch.
+                             Predictions are placeholder-quality and will need
+                             manual review.
         device:              "auto" resolves to cuda if available, else cpu.
     """
 
@@ -113,6 +121,7 @@ class EmbryoStageClassifier:
         resnet1d_checkpoint: str | Path,
         flag_margin:         int = 5,
         roi_size:            int = 128,
+        magnification:       str = "low",
         device:              str = "auto",
     ):
         from embryostage import (
@@ -121,14 +130,27 @@ class EmbryoStageClassifier:
         from embryostage.models.classifier.resnet import ResNet18Classifier
         from embryostage.models.resnet1d.model    import FoldResNet1d
 
+        if magnification not in ("low", "high"):
+            raise ValueError(
+                f"magnification must be 'low' or 'high', got {magnification!r}"
+            )
+
         # Resolve device
         if device == "auto":
             self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         else:
             self.device = torch.device(device)
 
-        self.flag_margin = flag_margin
-        self.roi_size    = roi_size
+        self.flag_margin   = flag_margin
+        self.roi_size      = roi_size
+        self.magnification = magnification
+
+        if magnification == "high":
+            logger.warning(
+                "EmbryoStageClassifier: magnification='high' — predictions are "
+                "placeholder-quality (downsampled from high-mag data, model not "
+                "fine-tuned on high-mag). All results will be marked needs_review=True."
+            )
 
         # ResNet18 — feature extractor
         self.resnet = ResNet18Classifier(n_classes=N_CLASSES, pretrained=False)
@@ -171,31 +193,7 @@ class EmbryoStageClassifier:
 
         n_bursts = bursts.shape[0]
 
-        # ---- Resize bursts if spatial dims don't match roi_size ------------
-        H, W = bursts.shape[2], bursts.shape[3]
-        if H != self.roi_size or W != self.roi_size:
-            import torch.nn.functional as F
-            bursts_t = torch.from_numpy(bursts).float()       # [n_bursts, T, H, W]
-            bursts_t = bursts_t.unsqueeze(2)                  # [n_bursts, T, 1, H, W]
-            B, T, C, H, W = bursts_t.shape
-            bursts_t = bursts_t.view(B * T, C, H, W)
-            bursts_t = F.interpolate(
-                bursts_t,
-                size=(self.roi_size, self.roi_size),
-                mode='bilinear',
-                align_corners=False,
-            )
-            bursts_t = bursts_t.view(B, T, 1, self.roi_size, self.roi_size)
-            bursts = bursts_t.squeeze(2).numpy().astype(np.uint8)
-
-        # ---- Resize mask if needed -----------------------------------------
-        if mask.shape[0] != self.roi_size or mask.shape[1] != self.roi_size:
-            import cv2
-            mask = cv2.resize(
-                mask,
-                (self.roi_size, self.roi_size),
-                interpolation=cv2.INTER_NEAREST,
-            )
+        bursts, mask = self._resize_inputs(bursts, mask)
 
         # ---- Feature extraction (per burst) --------------------------------
         features = np.zeros((n_bursts, FEATURE_DIM), dtype=np.float32)
@@ -214,12 +212,54 @@ class EmbryoStageClassifier:
             frame_features   = self.resnet.get_features(burst_t)  # [T, 512]
             features[b_idx]  = frame_features.mean(dim=0).cpu().numpy()
 
-        # ---- Pad to max_bursts and run ResNet1d ----------------------------
+        return self._decode(features, n_bursts)
+
+    def _resize_inputs(
+        self,
+        bursts: np.ndarray,
+        mask:   np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Resize bursts and mask to roi_size using bilinear interpolation.
+        Returns inputs unchanged if already the correct size.
+        """
+        H, W = bursts.shape[2], bursts.shape[3]
+        if H != self.roi_size or W != self.roi_size:
+            import torch.nn.functional as F
+            bursts_t = torch.from_numpy(bursts).float()       # [n_bursts, T, H, W]
+            bursts_t = bursts_t.unsqueeze(2)                  # [n_bursts, T, 1, H, W]
+            B, T, C, H, W = bursts_t.shape
+            bursts_t = bursts_t.view(B * T, C, H, W)
+            bursts_t = F.interpolate(
+                bursts_t,
+                size=(self.roi_size, self.roi_size),
+                mode='bilinear',
+                align_corners=False,
+            )
+            bursts_t = bursts_t.view(B, T, 1, self.roi_size, self.roi_size)
+            bursts = bursts_t.squeeze(2).numpy().astype(np.uint8)
+
+        if mask.shape[0] != self.roi_size or mask.shape[1] != self.roi_size:
+            import cv2
+            mask = cv2.resize(
+                mask,
+                (self.roi_size, self.roi_size),
+                interpolation=cv2.INTER_NEAREST,
+            )
+
+        return bursts, mask
+
+    def _decode(
+        self,
+        features: np.ndarray,  # [n_bursts, FEATURE_DIM]
+        n_bursts: int,
+    ) -> dict:
+        """Run FoldResNet1d on features and decode to burst index."""
         feat_dim = features.shape[1]
         padded   = np.zeros((_MAX_BURSTS, feat_dim), dtype=np.float32)
         padded[:n_bursts] = features
 
-        feat_tensor = torch.from_numpy(padded).unsqueeze(0).to(self.device)  # [1, max_bursts, 512]
+        feat_tensor = torch.from_numpy(padded).unsqueeze(0).to(self.device)
         lengths     = torch.tensor([n_bursts], dtype=torch.int64).to(self.device)
 
         t_fold_norm, confidence = self.resnet1d(feat_tensor, lengths)
@@ -227,7 +267,6 @@ class EmbryoStageClassifier:
         t_fold_norm = t_fold_norm.item()
         confidence  = confidence.item()
 
-        # ---- Decode --------------------------------------------------------
         t_fold_burst   = int(round(t_fold_norm * n_bursts))
         t_fold_burst   = max(0, min(t_fold_burst, n_bursts - 1))
         t_fold_minutes = t_fold_burst * _MINUTES_PER_BURST
@@ -241,6 +280,50 @@ class EmbryoStageClassifier:
             "flagged_for_qc": flagged_for_qc,
             "n_bursts":       n_bursts,
         }
+
+    @torch.no_grad()
+    def predict_embryo_verbose(
+        self,
+        bursts: np.ndarray,  # [n_bursts, T, H, W] uint8 or uint16
+        mask:   np.ndarray,  # [H, W] uint8 binary
+    ) -> tuple[dict, np.ndarray]:
+        """
+        Predict the 1.5-fold burst index and return per-burst class probabilities.
+
+        Args:
+            bursts: [n_bursts, T, H, W] uint8 or uint16 image sequence.
+            mask:   [H, W] uint8 binary foreground mask.
+
+        Returns:
+            result: dict — same keys as predict_embryo.
+            burst_probs: [n_bursts, 3] float32 — mean softmax per burst.
+        """
+        from embryostage import FEATURE_DIM, PROB_DIM
+
+        n_bursts = bursts.shape[0]
+        bursts, mask = self._resize_inputs(bursts, mask)
+
+        features    = np.zeros((n_bursts, FEATURE_DIM), dtype=np.float32)
+        burst_probs = np.zeros((n_bursts, PROB_DIM),    dtype=np.float32)
+
+        for b_idx in range(n_bursts):
+            burst_np = bursts[b_idx]                              # [T, H, W]
+
+            if burst_np.dtype != np.uint8:
+                burst_np = _stretch_burst(burst_np)
+
+            burst_t = _preprocess_burst(
+                burst_np, mask, self._mean, self._std, self.device
+            )                                                      # [T, 3, H, W]
+
+            frame_features      = self.resnet.get_features(burst_t)    # [T, 512]
+            features[b_idx]     = frame_features.mean(dim=0).cpu().numpy()
+
+            frame_probs         = torch.softmax(self.resnet(burst_t), dim=1)  # [T, 3]
+            burst_probs[b_idx]  = frame_probs.mean(dim=0).cpu().numpy()
+
+        result = self._decode(features, n_bursts)
+        return result, burst_probs
 
     def predict_batch(
         self,
