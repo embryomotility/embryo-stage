@@ -1,3 +1,6 @@
+checkpoints/
+logs/
+data
 *.pyc
 
 # Byte-compiled / optimized / DLL files
