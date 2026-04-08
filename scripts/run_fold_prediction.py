@@ -50,6 +50,8 @@ def run(
         masks: str,
         resnet_checkpoint: str,
         resnet1d_checkpoint: str,
+        magnification: str = 'low',
+        roi_size: int = 128,
         logger: Optional[logging.Logger] = None,
         **kwargs) -> None:
     """Run fold-stage inference and save results to disk."""
@@ -73,6 +75,8 @@ def run(
         resnet1d_checkpoint=resnet1d_checkpoint,
         flag_margin=5,
         device='auto',
+        magnification=magnification,
+        roi_size=roi_size,
     )
     logger.info(f'Classifier initialized in {time.perf_counter() - t0:.4f} seconds')
 
@@ -197,6 +201,18 @@ if __name__ == '__main__':
                         required=False,
                         default=None,
                         help='Path to FoldResNet1d checkpoint (required for run mode)')
+
+    parser.add_argument('--magnification',
+                        dest='magnification',
+                        choices=['low', 'high'],
+                        default='low',
+                        help='Microscope magnification: low (default) or high')
+
+    parser.add_argument('--roi_size',
+                        dest='roi_size',
+                        type=int,
+                        default=128,
+                        help='Expected spatial size (H=W) of input ROIs (default: 128)')
 
     args = parser.parse_args()
     MODES[args.mode](**vars(args))
